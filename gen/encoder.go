@@ -540,7 +540,7 @@ func (g *Generator) genStructMarshaler(t reflect.Type) error {
 		fmt.Fprintln(g.out, "func (v "+typ+") MarshalJSON() ([]byte, error) {")
 		fmt.Fprintln(g.out, "  w := jwriter.Writer{}")
 		fmt.Fprintln(g.out, "  "+fname+"(&w, v)")
-		fmt.Fprintln(g.out, "  return w.Buffer.BuildBytes(), w.Error")
+		fmt.Fprintln(g.out, "  return w.BuildBytes()")
 		fmt.Fprintln(g.out, "}")
 	}
 

@@ -43,6 +43,9 @@ func (w *Writer) DumpTo(out io.Writer) (written int, err error) {
 // as argument that it will try to reuse.
 func (w *Writer) BuildBytes(reuse ...[]byte) ([]byte, error) {
 	if w.Error != nil {
+		// The partial output is never handed to the caller; release the
+		// chunks so a reused Writer does not keep stale data in its buffer.
+		w.Buffer.Release()
 		return nil, w.Error
 	}
 

@@ -42,8 +42,8 @@ func Init(cfg PoolConfig) {
 
 // putBuf puts a chunk to reuse pool if it can be reused.
 func putBuf(buf []byte) {
-	size := cap(buf)
-	if size < config.PooledSize {
+	size := poolSize(cap(buf))
+	if size == 0 {
 		return
 	}
 	if c := buffers[size]; c != nil {
@@ -53,8 +53,9 @@ func putBuf(buf []byte) {
 
 // getBuf gets a chunk from reuse pool or creates a new one if reuse failed.
 func getBuf(size int) []byte {
-	if size >= config.PooledSize {
-		if c := buffers[size]; c != nil {
+	pooled := poolSize(size)
+	if pooled != 0 {
+		if c := buffers[pooled]; c != nil {
 			v := c.Get()
 			if v != nil {
 				return v.([]byte)
@@ -62,6 +63,23 @@ func getBuf(size int) []byte {
 		}
 	}
 	return make([]byte, 0, size)
+}
+
+// poolSize rounds a chunk capacity up to the size of the pool bucket it belongs to.
+// It returns 0 for chunks that are too small or too large to be pooled. Rounding is
+// required because append may grow a chunk to a capacity that is not a pool key.
+func poolSize(size int) int {
+	if size < config.PooledSize {
+		return 0
+	}
+	pooled := config.PooledSize
+	for pooled < size && pooled <= config.MaxSize {
+		pooled *= 2
+	}
+	if pooled > config.MaxSize {
+		return 0
+	}
+	return pooled
 }
 
 // Buffer is a buffer optimized for serialization without extra copying.
@@ -85,10 +103,8 @@ func (b *Buffer) EnsureSpace(s int) {
 func (b *Buffer) ensureSpaceSlow(s int) {
 	l := len(b.Buf)
 	if l > 0 {
-		if cap(b.toPool) != cap(b.Buf) {
-			// Chunk was reallocated, toPool can be pooled.
-			putBuf(b.toPool)
-		}
+		// Chunk was reallocated, toPool can be pooled.
+		b.releaseCurrent()
 		if cap(b.bufs) == 0 {
 			b.bufs = make([][]byte, 0, 8)
 		}
@@ -103,6 +119,36 @@ func (b *Buffer) ensureSpaceSlow(s int) {
 	}
 	b.Buf = getBuf(l)
 	b.toPool = b.Buf
+}
+
+// releaseCurrent returns the current chunk to the pool once the buffer no longer
+// owns it. When the chunk was reallocated, the original pooled chunk stored in
+// toPool is returned; otherwise the chunk in Buf itself is returned. It is a
+// no-op on an already drained buffer.
+func (b *Buffer) releaseCurrent() {
+	switch {
+	case cap(b.Buf) == 0:
+		return
+	case cap(b.toPool) != cap(b.Buf):
+		putBuf(b.toPool)
+	default:
+		putBuf(b.Buf)
+	}
+}
+
+// Release returns all chunks held by the buffer to the reuse pool and resets it.
+// It must be called instead of BuildBytes when the buffered data is not handed
+// to a caller, in particular on the error path. It is safe to call on a buffer
+// that was already drained by BuildBytes, DumpTo, ReadCloser or Release.
+func (b *Buffer) Release() {
+	for _, buf := range b.bufs {
+		putBuf(buf)
+	}
+	b.releaseCurrent()
+
+	b.bufs = nil
+	b.Buf = nil
+	b.toPool = nil
 }
 
 // AppendByte appends a single byte to buffer.
@@ -174,14 +220,8 @@ func (b *Buffer) DumpTo(w io.Writer) (written int, err error) {
 	}
 	n, err := bufs.WriteTo(w)
 
-	for _, buf := range b.bufs {
-		putBuf(buf)
-	}
-	putBuf(b.toPool)
-
-	b.bufs = nil
-	b.Buf = nil
-	b.toPool = nil
+	// The data was consumed by the writer, so every chunk can be returned.
+	b.Release()
 
 	return int(n), err
 }
@@ -191,9 +231,15 @@ func (b *Buffer) DumpTo(w io.Writer) (written int, err error) {
 // slice as argument that it will try to reuse.
 func (b *Buffer) BuildBytes(reuse ...[]byte) []byte {
 	if len(b.bufs) == 0 {
+		// The single chunk is handed to the caller and cannot be pooled;
+		// still return a reallocated original chunk tracked in toPool.
 		ret := b.Buf
-		b.toPool = nil
+		if cap(b.Buf) > 0 && cap(b.toPool) != cap(b.Buf) {
+			putBuf(b.toPool)
+		}
+		b.bufs = nil
 		b.Buf = nil
+		b.toPool = nil
 		return ret
 	}
 
@@ -208,15 +254,13 @@ func (b *Buffer) BuildBytes(reuse ...[]byte) []byte {
 	}
 	for _, buf := range b.bufs {
 		ret = append(ret, buf...)
-		putBuf(buf)
 	}
 
 	ret = append(ret, b.Buf...)
-	putBuf(b.toPool)
 
-	b.bufs = nil
-	b.toPool = nil
-	b.Buf = nil
+	// The result is a freshly allocated (or reused) slice, so no chunk is
+	// retained by the caller and all of them can be returned to the pool.
+	b.Release()
 
 	return ret
 }

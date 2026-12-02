@@ -155,7 +155,12 @@ func TestSpecialCases(t *testing.T) {
 	for i, test := range testSpecialCases {
 		w := jwriter.Writer{}
 		w.String(test.Value)
-		got := string(w.Buffer.BuildBytes())
+		data, err := w.BuildBytes()
+		if err != nil {
+			t.Errorf("[%d] BuildBytes() error: %v", i, err)
+			continue
+		}
+		got := string(data)
 		if got != test.EncodedString {
 			t.Errorf("[%d] Encoded() = %+v; want %+v", i, got, test.EncodedString)
 		}

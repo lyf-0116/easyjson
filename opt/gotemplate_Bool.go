@@ -54,7 +54,7 @@ func (v *Bool) UnmarshalEasyJSON(l *jlexer.Lexer) {
 func (v Bool) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	v.MarshalEasyJSON(&w)
-	return w.Buffer.BuildBytes(), w.Error
+	return w.BuildBytes()
 }
 
 // UnmarshalJSON implements a standard json unmarshaler interface.
