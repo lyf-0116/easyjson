@@ -65,6 +65,7 @@ func (g *Generator) genTypeDecoder(t reflect.Type, out string, tags fieldTags, i
 	if reflect.PtrTo(t).Implements(unmarshalerIface) {
 		fmt.Fprintln(g.out, ws+"if in.IsNull() {")
 		fmt.Fprintln(g.out, ws+"  in.Skip()")
+		g.genNullReset(t, out, ws)
 		fmt.Fprintln(g.out, ws+"} else {")
 		fmt.Fprintln(g.out, ws+"  ("+out+").UnmarshalEasyJSON(in)")
 		fmt.Fprintln(g.out, ws+"}")
@@ -75,6 +76,7 @@ func (g *Generator) genTypeDecoder(t reflect.Type, out string, tags fieldTags, i
 	if reflect.PtrTo(t).Implements(unmarshalerIface) {
 		fmt.Fprintln(g.out, ws+"if in.IsNull() {")
 		fmt.Fprintln(g.out, ws+"  in.Skip()")
+		g.genNullReset(t, out, ws)
 		fmt.Fprintln(g.out, ws+"} else {")
 		fmt.Fprintln(g.out, ws+"  if data := in.Raw(); in.Ok() {")
 		fmt.Fprintln(g.out, ws+"    in.AddError( ("+out+").UnmarshalJSON(data) )")
@@ -87,6 +89,7 @@ func (g *Generator) genTypeDecoder(t reflect.Type, out string, tags fieldTags, i
 	if reflect.PtrTo(t).Implements(unmarshalerIface) {
 		fmt.Fprintln(g.out, ws+"if in.IsNull() {")
 		fmt.Fprintln(g.out, ws+"  in.Skip()")
+		g.genNullReset(t, out, ws)
 		fmt.Fprintln(g.out, ws+"} else {")
 		fmt.Fprintln(g.out, ws+"  if data := in.UnsafeBytes(); in.Ok() {")
 		fmt.Fprintln(g.out, ws+"    in.AddError( ("+out+").UnmarshalText(data) )")
@@ -97,6 +100,13 @@ func (g *Generator) genTypeDecoder(t reflect.Type, out string, tags fieldTags, i
 
 	err := g.genTypeDecoderNoCheck(t, out, tags, indent)
 	return err
+}
+
+func (g *Generator) genNullReset(t reflect.Type, out, ws string) {
+	switch t.Kind() {
+	case reflect.Slice, reflect.Map, reflect.Ptr, reflect.Interface:
+		fmt.Fprintln(g.out, ws+"  "+out+" = nil")
+	}
 }
 
 // returns true if the type t implements one of the custom unmarshaler interfaces
@@ -110,6 +120,11 @@ func hasCustomUnmarshaler(t reflect.Type) bool {
 func hasUnknownsUnmarshaler(t reflect.Type) bool {
 	t = reflect.PtrTo(t)
 	return t.Implements(reflect.TypeOf((*easyjson.UnknownsUnmarshaler)(nil)).Elem())
+}
+
+func hasUnknownsResetter(t reflect.Type) bool {
+	t = reflect.PtrTo(t)
+	return t.Implements(reflect.TypeOf((*easyjson.UnknownsResetter)(nil)).Elem())
 }
 
 func hasUnknownsMarshaler(t reflect.Type) bool {
@@ -277,21 +292,26 @@ func (g *Generator) genTypeDecoderNoCheck(t reflect.Type, out string, tags field
 		} // else assume the caller knows what they are doing and that the custom unmarshaler performs the translation from string or integer keys to the key type
 		elem := t.Elem()
 		tmpVar := g.uniqueVarName()
-		keepEmpty := tags.required || tags.noOmitEmpty || (!g.omitEmpty && !tags.omitEmpty)
+		keepEmpty := tags.noOmitEmpty || (!g.omitEmpty && !tags.omitEmpty)
 
 		fmt.Fprintln(g.out, ws+"if in.IsNull() {")
 		fmt.Fprintln(g.out, ws+"  in.Skip()")
+		fmt.Fprintln(g.out, ws+"  "+out+" = nil")
 		fmt.Fprintln(g.out, ws+"} else {")
 		fmt.Fprintln(g.out, ws+"  in.Delim('{')")
 		if !keepEmpty {
-			fmt.Fprintln(g.out, ws+"  if !in.IsDelim('}') {")
+			fmt.Fprintln(g.out, ws+"  if in.IsDelim('}') {")
+			fmt.Fprintln(g.out, ws+"    "+out+" = nil")
+			fmt.Fprintln(g.out, ws+"  } else if "+out+" == nil {")
+		} else {
+			fmt.Fprintln(g.out, ws+"  if "+out+" == nil {")
 		}
-		fmt.Fprintln(g.out, ws+"  "+out+" = make("+g.getType(t)+")")
-		if !keepEmpty {
-			fmt.Fprintln(g.out, ws+"  } else {")
-			fmt.Fprintln(g.out, ws+"  "+out+" = nil")
-			fmt.Fprintln(g.out, ws+"  }")
-		}
+		fmt.Fprintln(g.out, ws+"    "+out+" = make("+g.getType(t)+")")
+		fmt.Fprintln(g.out, ws+"  } else {")
+		fmt.Fprintln(g.out, ws+"    for key := range "+out+" {")
+		fmt.Fprintln(g.out, ws+"      delete("+out+", key)")
+		fmt.Fprintln(g.out, ws+"    }")
+		fmt.Fprintln(g.out, ws+"  }")
 
 		fmt.Fprintln(g.out, ws+"  for !in.IsDelim('}') {")
 		// NOTE: extra check for TextUnmarshaler. It overrides default methods.
@@ -522,6 +542,10 @@ func (g *Generator) genStructDecoder(t reflect.Type) error {
 			continue
 		}
 		fmt.Fprintln(g.out, "  out."+f.Name+" = new("+g.getType(f.Type.Elem())+")")
+	}
+
+	if hasUnknownsUnmarshaler(t) && hasUnknownsResetter(t) {
+		fmt.Fprintln(g.out, "  out.ResetUnknowns()")
 	}
 
 	fs, err := getStructFields(t)

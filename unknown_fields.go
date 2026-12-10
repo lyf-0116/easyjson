@@ -18,6 +18,11 @@ func (s *UnknownFieldsProxy) UnmarshalUnknown(in *jlexer.Lexer, key string) {
 	s.unknownFields[key] = in.Raw()
 }
 
+// ResetUnknowns discards unknown fields collected by a previous decode.
+func (s *UnknownFieldsProxy) ResetUnknowns() {
+	s.unknownFields = nil
+}
+
 func (s UnknownFieldsProxy) MarshalUnknowns(out *jwriter.Writer, first bool) {
 	for key, val := range s.unknownFields {
 		if first {

@@ -43,6 +43,12 @@ type UnknownsUnmarshaler interface {
 	UnmarshalUnknown(in *jlexer.Lexer, key string)
 }
 
+// UnknownsResetter is implemented by UnknownsUnmarshaler types that keep
+// state between calls and need to discard it before decoding a new object.
+type UnknownsResetter interface {
+	ResetUnknowns()
+}
+
 // UnknownsMarshaler provides a method to write additional struct fields
 type UnknownsMarshaler interface {
 	MarshalUnknowns(w *jwriter.Writer, first bool)
